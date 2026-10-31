@@ -97,6 +97,7 @@ If `PROPERTY' not exist return nil."
 	    (with-current-buffer
             temp-buffer
 		  (erase-buffer)
+          (insert ";; own-notes --- Summary -*- lexical-binding: t -*-")
 		  (own-notes--write-list-completions 'own-notes--files-completions)
 		  (own-notes--write-list-completions 'own-notes--title-completions)
 		  (own-notes--write-list-completions 'own-notes--tags-completions)
