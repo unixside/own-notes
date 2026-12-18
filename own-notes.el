@@ -6,17 +6,17 @@
 (require 'org-id)
 
 (defgroup own-notes nil
-  "My own system for writter notes."
+  "My own system for writing notes."
   :group 'convenience
   :package-version '(own-notes . "0.0.1")
   :tag "Own Notes")
 
-(defvar own-notes--default-directory "~/.emacs.d/own-notes/")
-(defconst own-notes--history-file "~/.emacs.d/own-notes")
+(defconst own-notes--history-file "~/.emacs.d/own-notes-history"
+  "File path where completion history is persisted.")
 (defconst own-notes-extension "org" "Extension for notes.")
 
 (defcustom own-notes-directory
-  (expand-file-name own-notes--default-directory)
+  (expand-file-name "~/.emacs.d/own-notes/")
   "Default directory path for own-notes."
   :type 'path
   :initialize #'custom-initialize-default
@@ -24,66 +24,75 @@
          (set-default-toplevel-value symbol (expand-file-name value)))
   :group 'own-notes)
 
-(defun own-notes--get-property-from-note (filename property)
-  "Get property of a note from file name.
-The `FILENAME' should be a exists org file on `own-notes-directory'.
-If `PROPERTY' not exist return nil."
-  (let ((value) (property (upcase property)))
-    (with-current-buffer (find-file-noselect filename)
-      (setq value
-            (cadr (assoc property (org-collect-keywords `(,property))))))
-    (when value (substring-no-properties value))))
-
-(defun own-notes--get-all-notes ()
-  "TODO: Dcostring."
-  (directory-files-recursively own-notes-directory "\\.org$"))
-
-(defun own-notes--get-property-from-all-notes (property)
-  "TODO: Dcostring, PROPERTY."
-  (let ((properties '())
-        (notes (own-notes--get-all-notes))
-        (value nil))
-    (dolist (note notes)
-      (setq value (own-notes--get-property-from-note note property))
-      (push value properties))
-    properties))
-
 (defvar own-notes--title-completions '())
 (defvar own-notes--tags-completions '())
 (defvar own-notes--files-completions '())
 
-(defun own-notes-search-and-load-completions ()
-  "TODO: Docstring."
-  (interactive)
-  (when (seq-empty-p own-notes--files-completions)
-    (dolist (file (own-notes--get-all-notes))
-      (own-notes--update-list-completion 'own-notes--files-completions file)))
-  (when (seq-empty-p own-notes--title-completions)
-    (dolist (title (own-notes--get-property-from-all-notes "TITLE"))
-      (own-notes--update-list-completion 'own-notes--title-completions title)))
-  (when (seq-empty-p own-notes--tags-completions)
-    (let ((tags-list (own-notes--get-property-from-all-notes "FILETAGS")))
-      (dolist (tags tags-list)
-        (own-notes--update-tags-completions tags)))))
+(defun own-notes--non-hidden-dir-p (dir)
+  "Return non-nil if DIR is not a hidden directory."
+  (not (string-prefix-p "." (file-name-nondirectory (directory-file-name dir)))))
+
+(defun own-notes--get-all-notes ()
+  "Return all Org note files under `own-notes-directory'."
+  (directory-files-recursively
+   own-notes-directory "\\.org$" nil #'own-notes--non-hidden-dir-p))
+
+(defun own-notes--get-subdirectories ()
+  "Return subdirectories under `own-notes-directory' as relative paths."
+  (let ((entries (directory-files-recursively
+                  own-notes-directory "" t #'own-notes--non-hidden-dir-p)))
+    (sort
+     (delq nil
+           (mapcar (lambda (entry)
+                     (when (and (file-directory-p entry)
+                                (own-notes--non-hidden-dir-p entry))
+                       (file-name-as-directory
+                        (file-relative-name entry own-notes-directory))))
+                   entries))
+     #'string<)))
+
+(defun own-notes--get-properties-from-note (filename properties)
+  "Return an alist of PROPERTIES collected from Org note FILENAME."
+  (with-current-buffer (find-file-noselect filename)
+    (mapcar (lambda (entry)
+              (cons (car entry)
+                    (when (cadr entry)
+                      (substring-no-properties (cadr entry)))))
+            (org-collect-keywords (mapcar #'upcase properties)))))
 
 (defun own-notes--update-list-completion (completions value)
-  "Save VALUE into list of COMPLETIONS."
-  (add-to-list completions value t 'equal))
-
-(defun own-notes--separate-tags (tags)
-  "Separate TAGS from string to list."
-  (seq-filter #'(lambda (tag)
-                  (not (string-empty-p tag)))
-              (string-split tags ":")))
+  "Save non-nil VALUE into list symbol COMPLETIONS."
+  (when value
+    (add-to-list completions value t 'equal)))
 
 (defun own-notes--update-tags-completions (tags)
-  "Insert TAGS to `own-notes--tags-completions' list if not is present."
-  (let ((tags (own-notes--separate-tags tags)))
-   (dolist (tag tags)
-    (add-to-list 'own-notes--tags-completions tag t 'equal))))
+  "Insert colon-separated TAGS into `own-notes--tags-completions'."
+  (dolist (tag (string-split tags ":" t))
+    (own-notes--update-list-completion 'own-notes--tags-completions tag)))
+
+(defun own-notes-search-and-load-completions ()
+  "Scan `own-notes-directory' and populate empty completion lists."
+  (interactive)
+  (let* ((need-files (seq-empty-p own-notes--files-completions))
+         (need-titles (seq-empty-p own-notes--title-completions))
+         (need-tags (seq-empty-p own-notes--tags-completions))
+         (props (delq nil (list (when need-titles "TITLE")
+                                (when need-tags "FILETAGS")))))
+    (when (or need-files props)
+      (dolist (file (own-notes--get-all-notes))
+        (when need-files
+          (own-notes--update-list-completion
+           'own-notes--files-completions file))
+        (when props
+          (let ((collected (own-notes--get-properties-from-note file props)))
+            (when-let* ((title (cdr (assoc "TITLE" collected))))
+              (own-notes--update-list-completion
+               'own-notes--title-completions title))
+            (when-let* ((tags (cdr (assoc "FILETAGS" collected))))
+              (own-notes--update-tags-completions tags))))))))
 
 (defun own-notes--write-list-completions (completions)
-  "TODO: Docstring, `COMPLETIONS'."
+  "Insert a `setq' form serializing list symbol COMPLETIONS."
   (let ((value (symbol-value completions)))
     (insert (format "\n(setq %S '(" completions))
     (dolist (e value)
@@ -91,158 +100,135 @@ If `PROPERTY' not exist return nil."
     (insert "\n        ))")))
 
 (defun own-notes--save-history-completions ()
-  "TODO: Docstring."
-  (condition-case error
-      (let ((temp-buffer (generate-new-buffer " *own-notes-history-buffer*")))
-	    (with-current-buffer
-            temp-buffer
-		  (erase-buffer)
-          (insert ";; own-notes --- Summary -*- lexical-binding: t -*-")
-		  (own-notes--write-list-completions 'own-notes--files-completions)
-		  (own-notes--write-list-completions 'own-notes--title-completions)
-		  (own-notes--write-list-completions 'own-notes--tags-completions)
-		  (write-region (point-min) (point-max)
-					    own-notes--history-file
-					    nil 'silent nil nil))
-	    (kill-buffer temp-buffer))
-	(error
-	 (warn "save completions: %s" (error-message-string error)))))
+  "Persist completion lists to `own-notes--history-file'."
+  (condition-case err
+      (with-temp-buffer
+        (insert ";; own-notes --- Summary -*- lexical-binding: t -*-")
+        (dolist (var '(own-notes--files-completions
+                       own-notes--title-completions
+                       own-notes--tags-completions))
+          (own-notes--write-list-completions var))
+        (write-region (point-min) (point-max)
+                      own-notes--history-file
+                      nil 'silent nil nil))
+    (error
+     (warn "Save completions: %s" (error-message-string err)))))
 
 (defun own-notes--load-history-completions ()
-  "TODO: Docstring."
+  "Load saved completion lists from `own-notes--history-file'."
   (when (file-exists-p own-notes--history-file)
     (load own-notes--history-file 'noerror 'nomessage)))
 
-(defun own-notes--get-title ()
-  "TODO: Dcostring."
-  (interactive)
-  (let ((title (completing-read "title: " own-notes--title-completions nil nil)))
-    (add-to-list 'own-notes--title-completions title t 'equal)
+(defun own-notes--get-title (&optional prompt)
+  "Prompt for a title with PROMPT and record it in completions."
+  (let ((title (completing-read (or prompt "title: ")
+                                own-notes--title-completions nil nil)))
+    (own-notes--update-list-completion 'own-notes--title-completions title)
     title))
 
 (defun own-notes--get-tags ()
-  "TODO: Docstring."
-  (interactive)
-  (let ((tags
-         (completing-read-multiple "tags: " own-notes--tags-completions nil nil)))
+  "Prompt for tags and record them in `own-notes--tags-completions'."
+  (let ((tags (completing-read-multiple
+               "tags: " own-notes--tags-completions nil nil)))
     (dolist (tag tags)
-      (own-notes--update-list-completion
-       'own-notes--tags-completions tag))
+      (own-notes--update-list-completion 'own-notes--tags-completions tag))
     tags))
 
 (defun own-notes--processing-tags (tags)
-  "TODO: Docstring, `TAGS'."
-  (if tags (format ":%s:"
-                   (string-join (mapcar #'string-trim tags) ":")) ""))
+  "Format TAGS list as an Org FILETAGS string."
+  (if tags
+      (format ":%s:" (string-join (mapcar #'string-trim tags) ":"))
+    ""))
 
-(defun own-notes--create-new-uuid ()
-  "TODO: Docstring."
-  (org-id-new "note"))
-
-(defun own-notes-create-new (filename)
-  "TODO: Docstring, `FILENAME'."
-  (let*  ((title (call-interactively #'own-notes--get-title))
-          (tags  (call-interactively #'own-notes--get-tags))
-          (tags  (own-notes--processing-tags tags)))
-    (make-empty-file filename)
-    (own-notes--format-new-note :filename filename
-                                :title title
-                                :tags tags)))
-
-(defun own-notes--format-new-note (&rest args)
-  "TODO: Docstring, `ARGS'."
-  (let ((filename (plist-get args :filename))
-        (title    (plist-get args :title))
-        (tags     (plist-get args :tags))
-        (date     (format-time-string "[%Y-%m-%d %A %H:%M]"))
-        (uuid     (own-notes--create-new-uuid))
-        (note-format   nil))
-    (setq note-format (concat (format "#+title: %s\n" title)
-                              (format "#+filetags: %s\n" tags)
-                              (format "#+date: %s\n" date)
-                              (format "#+idendifier: %s\n" uuid)))
+(defun own-notes--format-new-note (filename title tags)
+  "Create FILENAME populated with header for TITLE and TAGS."
+  (let ((date (format-time-string "[%Y-%m-%d %A %H:%M]"))
+        (uuid (org-id-new "note")))
     (with-current-buffer (find-file-noselect filename)
-      (insert note-format)
+      (insert (format "#+title: %s\n#+filetags: %s\n#+date: %s\n#+idendifier: %s\n"
+                      title tags date uuid))
       (save-buffer))))
 
+(defun own-notes-create-new (filename)
+  "Prompt for metadata and create a new note at FILENAME."
+  (let ((title (own-notes--get-title))
+        (tags (own-notes--processing-tags (own-notes--get-tags))))
+    (own-notes--format-new-note filename title tags)))
+
 (defun own-notes--format-filename (filename)
-  "TODO: Docstring, `FILENAME'."
-  (let ((filename  (expand-file-name filename))
-        (extension (file-name-extension filename)))
-    (unless extension
-      (setq filename (concat filename "." own-notes-extension)))
-    filename))
+  "Expand FILENAME and append `own-notes-extension' if missing."
+  (let ((filename (expand-file-name filename)))
+    (if (file-name-extension filename)
+        filename
+      (concat filename "." own-notes-extension))))
 
-(defun own-notes--create-subdirectory (filename)
-  "TODO: Docstring, `FILENAME'."
-  (make-directory (file-name-directory filename) t))
+(defun own-notes--path-candidates ()
+  "Return relative note and subdirectory completion candidates."
+  (let* ((dirs (own-notes--get-subdirectories))
+         (files (mapcar (lambda (file)
+                          (file-relative-name file own-notes-directory))
+                        (or own-notes--files-completions
+                            (own-notes--get-all-notes)))))
+    (delete-dups (append dirs (sort files #'string<)))))
 
-(defun own-notes--get-filename ()
-  "TODO: Docstring."
-  (interactive)
-  (let ((filename)
-        (prompt "note: "))
-    (if own-notes--files-completions
-        (progn
-          (setq filename
-                (own-notes--format-filename
-                 (completing-read prompt own-notes--files-completions)))
-          (own-notes--update-list-completion
-           'own-notes--files-completions filename)
-          filename)
-      (own-notes--format-filename (read-file-name prompt own-notes-directory)))))
-
-(defun own-notes-subdirectory ()
-  "Open or create note in a subdirectory."
-  (interactive)
+(defun own-notes--get-filename (&optional initial)
+  "Prompt for a note path with optional INITIAL input."
   (let* ((default-directory own-notes-directory)
-         (filename (call-interactively #'own-notes--get-filename))
-         (subdirectory (file-name-directory filename)))
-    (if (file-exists-p filename)
-        (find-file filename)
-      (unless (directory-name-p subdirectory)
-        (own-notes--create-subdirectory filename))
-      (own-notes-create-new filename)
-      (find-file filename))))
+         (candidates (own-notes--path-candidates))
+         (raw (string-trim
+               (completing-read "note: " candidates nil nil initial))))
+    (cond
+     ((string-empty-p raw)
+      (own-notes--get-filename))
+     ((or (directory-name-p raw)
+          (file-directory-p (expand-file-name raw own-notes-directory)))
+      (own-notes--get-filename (file-name-as-directory raw)))
+     (t
+      (let ((filename (own-notes--format-filename raw)))
+        (own-notes--update-list-completion
+         'own-notes--files-completions filename)
+        filename)))))
+
+(defun own-notes--ensure-note (filename)
+  "Create FILENAME and its parent directory if it does not exist."
+  (unless (file-exists-p filename)
+    (make-directory (file-name-directory filename) t)
+    (own-notes-create-new filename)))
 
 (defun own-notes-add-link ()
-  "TODO: Docstring."
+  "Insert an Org link to a note, creating the note if needed."
   (interactive)
-  (let* ((default-directory own-notes-directory)
-         (filename (call-interactively #'own-notes--get-filename))
-         (linkname
-          (completing-read "Description: " own-notes--title-completions)))
-    (own-notes--update-list-completion
-     'own-notes--title-completions linkname)
-    (unless (file-exists-p filename)
-      (unless (directory-name-p (file-name-directory filename))
-        (own-notes--create-subdirectory filename))
-      (own-notes-create-new filename))
+  (let ((filename (own-notes--get-filename))
+        (linkname (own-notes--get-title "Description: ")))
+    (own-notes--ensure-note filename)
     (org-insert-link "file:" filename linkname)))
 
 (defun own-notes--check-exists-files/dirs ()
-  "TODO: Dcostring."
-  (unless (directory-name-p own-notes-directory)
-    (make-directory own-notes-directory t))
+  "Ensure `own-notes-directory' and `own-notes--history-file' exist."
+  (let ((dir (directory-file-name (expand-file-name own-notes-directory))))
+    (when (file-regular-p dir)
+      (if (or (not (file-exists-p own-notes--history-file))
+              (zerop (file-attribute-size
+                      (file-attributes own-notes--history-file))))
+          (rename-file dir own-notes--history-file t)
+        (error "Cannot create directory %s: regular file already exists"
+               dir))))
+  (make-directory own-notes-directory t)
   (unless (file-exists-p own-notes--history-file)
-    (make-empty-file own-notes--history-file)))
+    (make-empty-file own-notes--history-file t)))
 
 ;;;###autoload
 (defun own-notes-open-or-create ()
-  "Open or create note.
-If not exist create a new in `own-notes-direcotory'."
+  "Open or create a note in `own-notes-directory'."
   (interactive)
-  (let* ((default-directory own-notes-directory)
-         (filename (call-interactively #'own-notes--get-filename))
-         (exists   (file-exists-p filename)))
-    (unless exists (own-notes-create-new filename))
+  (let ((filename (own-notes--get-filename)))
+    (own-notes--ensure-note filename)
     (find-file filename)))
 
 (defalias 'own-notes 'own-notes-open-or-create
-  "Alias for `own-notes-or-create'")
+  "Alias for `own-notes-open-or-create'.")
 
-(eval-after-load 'own-notes
-  (own-notes--check-exists-files/dirs))
+(own-notes--check-exists-files/dirs)
 
 (add-hook 'after-init-hook #'own-notes--load-history-completions)
 (add-hook 'kill-emacs-hook #'own-notes--save-history-completions)
